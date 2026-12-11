@@ -14,7 +14,7 @@ namespace {
 
 constexpr double unreachable = std::numeric_limits<double>::infinity();
 
-Field travel_times(const Scenario& scenario, const Phase& phase, Index source) {
+Field travel_times(const Scenario& scenario, const Layout& layout, Index source) {
     using Choice = std::pair<double, Index>;
     std::priority_queue<Choice, std::vector<Choice>, std::greater<Choice>> pending;
     Field times(scenario.nodes.size(), unreachable);
@@ -27,31 +27,35 @@ Field travel_times(const Scenario& scenario, const Phase& phase, Index source) {
         if (item.first != times[node]) {
             continue;
         }
-        for (const auto r : scenario.nodes[node].outgoing) {
-            const double flow = phase.flow[r];
-            if (flow <= 0) {
+        // Only reaches whose current direction leaves this node carry a route.
+        for (Index r = 0; r < scenario.reaches.size(); ++r) {
+            const auto& reach = scenario.reaches[r];
+            const bool forward = layout.forward(r);
+            const Index head = forward ? reach.from : reach.to;
+            const Index tail = forward ? reach.to : reach.from;
+            const double flow = layout.reach(r).discharge;
+            if (head != node || flow <= 0) {
                 continue;
             }
-            const auto& reach = scenario.reaches[r];
             const double delay = reach.area * reach.length / flow;
             const double candidate = item.first + delay;
-            if (candidate < times[reach.to]) {
-                times[reach.to] = candidate;
-                pending.emplace(candidate, reach.to);
+            if (candidate < times[tail]) {
+                times[tail] = candidate;
+                pending.emplace(candidate, tail);
             }
         }
     }
     return times;
 }
 
-void fill_external(const Scenario& scenario, const Phase& phase, HydraulicForecast& summary) {
+void fill_external(const Scenario& scenario, const Layout& layout, HydraulicForecast& summary) {
     Field fastest(scenario.nodes.size(), unreachable);
     std::vector<Index> candidates(scenario.nodes.size(), 0);
     for (Index i = 0; i < scenario.nodes.size(); ++i) {
-        if (scenario.nodes[i].role != Role::inlet) {
+        if (layout.boundary(i) != Boundary::inlet) {
             continue;
         }
-        const auto times = travel_times(scenario, phase, i);
+        const auto times = travel_times(scenario, layout, i);
         for (Index n = 0; n < times.size(); ++n) {
             if (std::isfinite(times[n])) {
                 fastest[n] = std::min(fastest[n], times[n]);
@@ -60,24 +64,27 @@ void fill_external(const Scenario& scenario, const Phase& phase, HydraulicForeca
         }
     }
     for (Index i = 0; i < scenario.nodes.size(); ++i) {
-        if (scenario.nodes[i].role == Role::outlet) {
+        if (layout.boundary(i) == Boundary::outlet) {
             summary.outlet_times.push_back({i, fastest[i], candidates[i]});
         }
     }
 }
 
-void water_totals(const Scenario& scenario, const Phase& phase, HydraulicForecast& summary) {
+void water_totals(const Scenario& scenario, const Layout& layout, HydraulicForecast& summary) {
+    const auto duration = summary.end - summary.start;
     for (Index r = 0; r < scenario.reaches.size(); ++r) {
         const auto& edge = scenario.reaches[r];
-        const auto q = phase.flow[r];
-        const auto duration = summary.end - summary.start;
+        const bool forward = layout.forward(r);
+        const auto q = layout.reach(r).discharge;
+        const Index upstream = forward ? edge.from : edge.to;
+        const Index downstream = forward ? edge.to : edge.from;
         if (q == 0) {
             summary.stagnant.push_back(r);
         }
-        if (scenario.nodes[edge.from].role == Role::inlet) {
+        if (layout.boundary(upstream) == Boundary::inlet) {
             summary.water_in += q * duration;
         }
-        if (scenario.nodes[edge.to].role == Role::outlet) {
+        if (layout.boundary(downstream) == Boundary::outlet) {
             summary.water_out += q * duration;
         }
     }
@@ -102,10 +109,11 @@ std::vector<HydraulicForecast> forecast(const Scenario& scenario) {
         HydraulicForecast summary{};
         summary.start = start;
         summary.end = phase.end;
-        summary.stable_step = transport.step_limit(phase);
+        const Layout layout(scenario, phase);
+        summary.stable_step = transport.step_limit(layout);
         summary.minimum_steps = minimum_steps(phase.end - start, summary.stable_step);
-        water_totals(scenario, phase, summary);
-        fill_external(scenario, phase, summary);
+        water_totals(scenario, layout, summary);
+        fill_external(scenario, layout, summary);
         phases.push_back(std::move(summary));
         start = phase.end;
     }

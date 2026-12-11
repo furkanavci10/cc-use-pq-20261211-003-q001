@@ -79,7 +79,7 @@ void invalid_text() {
         {"supply entry 1.5", ""},
         {"supply entry 1.5", "supply split 1.5"},
         {"supply entry 1.5", "supply entry -1.5"},
-        {"flow b 4", "flow b -4"},
+        {"supply entry 1.5", "supply entry 1.5\nsupply entry 1"},
         {"flow b 4", "flow b 4\nsite during a 1 1"},
     };
     for (const auto& edit : edits) {
@@ -91,6 +91,78 @@ void invalid_text() {
     check::raises<drain::ConfigError>([] { check::parse(""); }, "header");
     const auto oversized = std::string(branch) + "# " + std::string(4097, 'x');
     check::raises<drain::ConfigError>([&] { check::parse(oversized); }, "bounds");
+}
+
+const char* reversing = R"(drainage 1
+run 0.5 0.35 300000
+node entry inlet
+node far outlet
+reach lane entry far 40 4 1 0
+initial lane patch 1 1 2
+phase 1
+flow lane 1
+supply entry 0
+end
+phase 2
+flow lane -1
+supply far 0.5
+end
+)";
+
+void reversing_grammar() {
+    // Signed flows select the physical direction per stage; a former outlet
+    // may feed clean water back and keeps its earlier receipts.
+    auto s = check::parse(reversing);
+    check::truth(s.bidirectional, "a negative stage marks the scenario as reversing");
+    check::close(s.phases[1].flow[0], -1, 0, "signed flow is preserved");
+    check::truth(s.phases[1].stated[1] == 1, "the former outlet declares its supply");
+    const auto phases = drain::forecast(s);
+    check::close(phases[0].outlet_times[0].outlet, 1, 0, "first stage reaches the far outlet");
+    check::close(phases[1].outlet_times[0].outlet, 0, 0, "second stage reaches the original inlet");
+    check::close(phases[1].outlet_times[0].seconds, 4.0 / 1.0, 1e-15,
+                 "return transit time follows the reversed discharge");
+    check::close(phases[1].water_in, 1, 1e-15, "returned clean water enters at the far end");
+    std::ostringstream plan;
+    drain::write_forecast(plan, s, phases);
+    check::truth(plan.str().find("path,entry,1,2,4,1") != std::string::npos,
+                 "the plan exposes the reversed path");
+
+    // A one-way stage may not declare a concentration at its receiving end.
+    auto one_way = std::string(reversing);
+    const auto reversed_stage = one_way.find("flow lane -1");
+    check::truth(reversed_stage != std::string::npos, "fixture contains the reversed stage");
+    one_way.replace(reversed_stage, std::string("flow lane -1").size(), "flow lane 1");
+    one_way.replace(one_way.find("supply far 0.5"), std::string("supply far 0.5").size(), "supply entry 0");
+    one_way.replace(one_way.find("flow lane 1\nsupply entry 0\nend\nphase 2"),
+                    std::string("flow lane 1\nsupply entry 0\nend\nphase 2").size(),
+                    "flow lane 1\nsupply entry 0\nsupply far 1\nend\nphase 2");
+    check::raises<drain::ConfigError>([&] { check::parse(one_way); }, "supplying end");
+
+    // A reversing stage still needs its water balance at every junction.
+    check::raises<drain::ConfigError>([] {
+        check::parse(R"(drainage 1
+run 0.5 0.35 300000
+node tank inlet
+node fork junction
+node north outlet
+node west outlet
+reach trunk tank fork 20 1 1 0
+reach high fork north 20 1 0.7 0
+reach low fork west 20 1 0.9 0
+phase 1
+flow trunk 1
+flow high -1
+flow low 1
+supply tank 1
+supply north 0
+end
+)");
+    }, "unbalanced water");
+
+    // Two supplies at one end in the same stage are ambiguous.
+    auto twice = std::string(reversing);
+    twice.insert(twice.rfind("end"), "supply far 0.25\n");
+    check::raises<drain::ConfigError>([&] { check::parse(twice); }, "duplicate supply");
 }
 
 void invalid_limits() {
@@ -139,8 +211,9 @@ int main() {
     return check::main_of([] {
         parsed();
         invalid_text();
+        reversing_grammar();
         invalid_limits();
         hydraulics();
-        std::cout << "PASS scenario grammar, geometry, route handover and limits\n";
+        std::cout << "PASS scenario grammar, geometry, route handover, reversal and limits\n";
     });
 }

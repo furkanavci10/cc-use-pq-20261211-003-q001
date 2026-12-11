@@ -125,6 +125,17 @@ public:
             throw ConfigError("scenario requires its header, run settings and closed phase blocks");
         }
         seal_network(scenario_);
+        // One-way text scenarios must name every inlet feed, as before.
+        // Reversing scenarios resolve their feeding end per stage instead.
+        if (!scenario_.bidirectional) {
+            for (const auto& phase : scenario_.phases) {
+                for (Index i = 0; i < scenario_.nodes.size(); ++i) {
+                    if (scenario_.nodes[i].role == Role::inlet && !phase.stated[i]) {
+                        throw ConfigError("each inlet requires an explicit supply concentration");
+                    }
+                }
+            }
+        }
         return std::move(scenario_);
     }
 
@@ -248,7 +259,8 @@ private:
         const auto reach_count = scenario_.reaches.size();
         const auto node_count = scenario_.nodes.size();
         scenario_.phases.push_back({val(row, 1), std::vector<double>(reach_count),
-                                    std::vector<double>(node_count)});
+                                    std::vector<double>(node_count),
+                                    std::vector<char>(node_count, 0)});
         flows_.assign(reach_count, false);
         supplies_.assign(node_count, false);
         open_ = true;
@@ -262,11 +274,8 @@ private:
             if (std::find(flows_.begin(), flows_.end(), false) != flows_.end()) {
                 fail(line_, "every reach needs an explicit flow in every phase");
             }
-            for (Index i = 0; i < supplies_.size(); ++i) {
-                if (scenario_.nodes[i].role == Role::inlet && !supplies_[i]) {
-                    fail(line_, "each inlet requires an explicit supply concentration");
-                }
-            }
+            // Feed completeness depends on the whole scenario's directions,
+            // so it is checked once every stage is closed.
             open_ = false;
         } else if (key == "flow") {
             require_size(row, 3, line_);
@@ -278,12 +287,13 @@ private:
             phase.flow[reach] = val(row, 2);
         } else if (key == "supply") {
             require_size(row, 3, line_);
-            const auto inlet = resolve(nodes_, row[1], line_);
-            if (scenario_.nodes[inlet].role != Role::inlet || supplies_[inlet]) {
-                fail(line_, "supply must name a unique inlet");
+            const auto node = resolve(nodes_, row[1], line_);
+            if (supplies_[node]) {
+                fail(line_, "duplicate supply for " + row[1]);
             }
-            supplies_[inlet] = true;
-            phase.source[inlet] = val(row, 2);
+            supplies_[node] = true;
+            phase.stated[node] = 1;
+            phase.source[node] = val(row, 2);
         } else {
             fail(line_, "expected flow, supply or end inside phase");
         }

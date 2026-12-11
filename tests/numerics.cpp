@@ -11,7 +11,8 @@ drain::Scenario single(drain::Index cells, double flow, double diffusion, double
          : std::vector<drain::Node>{{"up", drain::Role::inlet, {}, {}},
                                      {"down", drain::Role::outlet, {}, {}}};
     s.reaches.push_back({"reach", 0, loop ? 0u : 1u, cells, 1, 1, diffusion, 0});
-    s.phases.push_back({end, {flow}, std::vector<double>(s.nodes.size())});
+    s.phases.push_back({end, {flow}, std::vector<double>(s.nodes.size()),
+                              std::vector<char>(s.nodes.size(), 0)});
     s.sample_period = end;
     s.cfl = 0.4;
     s.max_steps = 500000;
@@ -115,6 +116,7 @@ void constant_open_boundary() {
     auto s = single(112, 0.3, 0.02, 0.6, false);
     s.initial.push_back({0, drain::Shape::uniform, 2, 0, 0});
     s.phases.front().source[0] = 2;
+    s.phases.front().stated[0] = 1;
     const auto result = drain::rehearse(s);
     check::close(result.balance.supplied, 0.36, 4e-14, "known integrated inlet flux");
     check::close(result.balance.received, 0.36, 4e-14, "known integrated outlet flux");

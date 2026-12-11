@@ -27,8 +27,9 @@ struct Exchange {
 class Operator {
 public:
     explicit Operator(const Scenario& scenario);
-    double step_limit(const Phase& phase) const;
-    void evaluate(const Field& state, const Phase& phase, Field& derivative, Rates& rates);
+    const Scenario& scenario() const { return scenario_; }
+    double step_limit(const Layout& layout) const;
+    void evaluate(const Field& state, const Layout& layout, Field& derivative, Rates& rates);
 private:
     const Scenario& scenario_;
     Field node_mass_;
@@ -41,7 +42,9 @@ class Integrator {
 public:
     explicit Integrator(const Scenario& scenario);
     double step_limit(const Phase& phase) const;
+    double step_limit(const Layout& layout) const;
     const Exchange& step(Field& state, const Phase& phase, double dt);
+    const Exchange& step(Field& state, const Layout& layout, double dt);
 private:
     Operator op_;
     Field a_;
@@ -67,7 +70,7 @@ struct Closure {
 class Account {
 public:
     Account(const Scenario& scenario, const Field& first);
-    void advance(const Exchange& exchange);
+    void advance(const Exchange& exchange, const Layout& layout);
     Closure close(const Field& last) const;
     const std::vector<NodeTotal>& nodes() const { return nodes_; }
     std::vector<double> reach_inventory(const Field& state) const;
@@ -111,6 +114,7 @@ struct Result {
     Index steps{};
     Index cells{};
     double time{};
+    bool bidirectional{};
     Closure balance;
     std::vector<NodeTotal> totals;
     std::vector<SiteSeries> series;

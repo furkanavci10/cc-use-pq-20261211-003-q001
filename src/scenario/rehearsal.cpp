@@ -51,6 +51,7 @@ public:
     Result run() {
         Result result;
         result.cells = s_.cells;
+        result.bidirectional = s_.bidirectional;
         for (const auto& phase : s_.phases) {
             const Index before = steps_;
             run_phase(phase);
@@ -79,7 +80,7 @@ private:
     Index steps_{};
     double time_{};
 
-    void advance_to(const Phase& phase, double target, double limit) {
+    void advance_to(const Layout& layout, double target, double limit) {
         while (time_ < target) {
             if (steps_ == s_.max_steps) {
                 throw std::runtime_error("global step budget exhausted before requested end");
@@ -89,8 +90,8 @@ private:
             if (!(time_ + dt > time_)) {
                 throw std::runtime_error("stable time step cannot advance the simulation clock");
             }
-            const auto& moved = integrator_.step(current_, phase, dt);
-            book_.advance(moved);
+            const auto& moved = integrator_.step(current_, layout, dt);
+            book_.advance(moved, layout);
             ++steps_;
             time_ = dt == remaining ? target : time_ + dt;
         }
@@ -102,20 +103,26 @@ private:
             throw std::logic_error("boundary ledger resized during rehearsal");
         }
         const double duration = phase.end - (previous ? previous->end : 0);
+        const Layout layout(s_, phase);
         for (Index i = 0; i < s_.nodes.size(); ++i) {
             const NodeTotal old = previous ? previous->totals[i] : NodeTotal{};
             if (current[i].received < old.received - 1e-12) {
                 throw std::runtime_error("nonmonotonic outlet mass at " + s_.nodes[i].id);
             }
-            if (s_.nodes[i].role != Role::inlet) {
+            if (layout.boundary(i) != Boundary::inlet) {
                 continue;
             }
             double water = 0;
-            for (const auto edge : s_.nodes[i].outgoing) {
-                water += phase.flow[edge];
+            for (Index r = 0; r < s_.reaches.size(); ++r) {
+                const auto& reach = s_.reaches[r];
+                if (reach.from == i && layout.forward(r)) {
+                    water += layout.reach(r).discharge;
+                } else if (reach.to == i && !layout.forward(r)) {
+                    water += layout.reach(r).discharge;
+                }
             }
             const double supplied = current[i].supplied - old.supplied;
-            const double expected = water * duration * phase.source[i];
+            const double expected = water * duration * layout.source(i);
             const double tolerance = 5e-10 * std::max({1.0, expected, current[i].supplied});
             if (std::abs(supplied - expected) > tolerance) {
                 throw std::runtime_error("inlet receipt does not integrate the declared phase at " + s_.nodes[i].id);
@@ -124,10 +131,11 @@ private:
     }
 
     void run_phase(const Phase& phase) {
-        const double limit = integrator_.step_limit(phase);
+        const Layout layout(s_, phase);
+        const double limit = integrator_.step_limit(layout);
         while (time_ < phase.end) {
             const double milestone = s_.sites.empty() ? phase.end : calendar_.target(phase.end);
-            advance_to(phase, milestone, limit);
+            advance_to(layout, milestone, limit);
             observer_.capture(milestone, current_);
             calendar_.visited(milestone);
         }

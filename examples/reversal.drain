@@ -1,0 +1,22 @@
+drainage 1
+# Stage reversal: the trough is fed from the left end, then clean water is
+# pushed back from the right end and the tracer returns toward the left.
+run 0.25 0.4 500000
+node intake inlet
+node basin outlet
+reach trough intake basin 200 20 1 0.01
+site upstream trough 2 0.05
+site downstream trough 18 0.05
+initial trough patch 1 9.2 10.8
+phase 3
+flow trough 1
+supply intake 0.4
+end
+phase 6
+flow trough -1
+supply basin 1
+end
+phase 10
+flow trough 0
+supply intake 0
+end

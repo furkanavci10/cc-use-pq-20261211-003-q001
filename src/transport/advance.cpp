@@ -18,22 +18,30 @@ Integrator::Integrator(const Scenario& s) : op_(s), a_(s.cells), b_(s.cells), rh
     rates_{Rates(s.nodes.size()), Rates(s.nodes.size()), Rates(s.nodes.size())}, exchange_(s.nodes.size()) {}
 
 double Integrator::step_limit(const Phase& phase) const {
-    return op_.step_limit(phase);
+    return op_.step_limit(Layout(op_.scenario(), phase));
+}
+
+double Integrator::step_limit(const Layout& layout) const {
+    return op_.step_limit(layout);
 }
 
 const Exchange& Integrator::step(Field& state, const Phase& phase, double dt) {
+    return step(state, Layout(op_.scenario(), phase), dt);
+}
+
+const Exchange& Integrator::step(Field& state, const Layout& layout, double dt) {
     if (!std::isfinite(dt) || !(dt > 0)) {
         throw std::runtime_error("invalid positive time step");
     }
-    op_.evaluate(state, phase, rhs_, rates_[0]);
+    op_.evaluate(state, layout, rhs_, rates_[0]);
     for (Index i = 0; i < state.size(); ++i) {
         a_[i] = state[i] + dt * rhs_[i];
     }
-    op_.evaluate(a_, phase, rhs_, rates_[1]);
+    op_.evaluate(a_, layout, rhs_, rates_[1]);
     for (Index i = 0; i < state.size(); ++i) {
         b_[i] = 0.75 * state[i] + 0.25 * (a_[i] + dt * rhs_[i]);
     }
-    op_.evaluate(b_, phase, rhs_, rates_[2]);
+    op_.evaluate(b_, layout, rhs_, rates_[2]);
     for (Index i = 0; i < state.size(); ++i) {
         state[i] = (state[i] + 2 * (b_[i] + dt * rhs_[i])) / 3;
         if (!std::isfinite(state[i]) || state[i] < -1e-10) {

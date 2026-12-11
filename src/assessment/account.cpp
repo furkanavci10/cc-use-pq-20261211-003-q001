@@ -40,20 +40,25 @@ double total_inventory(const Scenario& scenario, const Field& state) {
 Account::Account(const Scenario& scenario, const Field& first)
     : scenario_(scenario), nodes_(scenario.nodes.size()), initial_(total_inventory(scenario, first)) {}
 
-void Account::advance(const Exchange& exchange) {
+void Account::advance(const Exchange& exchange, const Layout& layout) {
     if (exchange.inlet.size() != nodes_.size() || exchange.outlet.size() != nodes_.size()) {
         throw std::logic_error("boundary summary does not match node count");
     }
     for (Index i = 0; i < nodes_.size(); ++i) {
-        const auto role = scenario_.nodes[i].role;
+        const auto boundary = layout.boundary(i);
         const double incoming = exchange.inlet[i];
         const double outgoing = exchange.outlet[i];
-        if (!std::isfinite(incoming) || !std::isfinite(outgoing) || incoming < 0 || outgoing < -1e-9 ||
-            (role != Role::inlet && incoming != 0) || (role != Role::outlet && outgoing != 0)) {
+        // Totals stay indexed by physical node.  Every unit of mass keeps the
+        // sign of the stage direction in which it crossed: an end that was
+        // fed earlier but now supplies water adds its outflow to "supplied"
+        // and keeps the earlier "received" credit untouched.
+        if (!std::isfinite(incoming) || !std::isfinite(outgoing) || incoming < -1e-9 || outgoing < -1e-9 ||
+            (boundary != Boundary::inlet && incoming != 0) ||
+            (boundary != Boundary::outlet && outgoing != 0)) {
             throw std::runtime_error("invalid boundary exchange at " + scenario_.nodes[i].id);
         }
-        nodes_[i].supplied += incoming;
-        nodes_[i].received += outgoing;
+        nodes_[i].supplied += std::max(0.0, incoming);
+        nodes_[i].received += std::max(0.0, outgoing);
     }
 }
 

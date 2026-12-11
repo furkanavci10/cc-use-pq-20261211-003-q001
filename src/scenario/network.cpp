@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <utility>
 
 namespace drain {
 namespace {
@@ -60,42 +61,91 @@ void connect(Scenario& s) {
         } else if (node.role == Role::outlet) {
             need(!node.incoming.empty() && node.outgoing.empty(), "invalid outlet topology " + node.id);
         } else {
-            need(!node.incoming.empty() && !node.outgoing.empty(), "junction needs both directions " + node.id);
+            need(!node.incoming.empty() && !node.outgoing.empty(),
+                 "junction needs both directions " + node.id);
         }
     }
 }
 
-double water_at(const Phase& phase, const std::vector<Index>& edges) {
-    double total = 0;
-    for (const auto edge : edges) {
-        total += phase.flow[edge];
-    }
-    return total;
+// Physical upstream and downstream node of a reach in the current stage.
+std::pair<Index, Index> ends(const Scenario& s, const Layout& layout, Index r) {
+    const auto& reach = s.reaches[r];
+    return layout.forward(r) ? std::pair<Index, Index>{reach.from, reach.to}
+                             : std::pair<Index, Index>{reach.to, reach.from};
 }
 
-void validate_phases(const Scenario& s) {
+bool inlets_flow(const Scenario& s, const Layout& layout, Index node) {
+    for (Index r = 0; r < s.reaches.size(); ++r) {
+        const double q = layout.reach(r).discharge;
+        if (q > 0 && ends(s, layout, r).first == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void validate_phases(Scenario& s) {
     double previous = 0;
+    bool reversed = false;
+    // Orientation is a property of the whole scenario, so a stage is read
+    // under the same rules even when the reversal happens later.
     for (const auto& phase : s.phases) {
-        need(valid(phase.end, previous + 1e-7, 1e6), "phase end must strictly increase");
-        need(phase.flow.size() == s.reaches.size() && phase.source.size() == s.nodes.size(),
-             "phase vectors do not match topology");
-        for (double q : phase.flow) {
-            need(valid(q, 0, 1e5), "phase flow must be finite and nonnegative");
+        for (const double q : phase.flow) {
+            reversed = reversed || q < 0;
         }
+    }
+    for (auto& phase : s.phases) {
+        need(valid(phase.end, previous + 1e-7, 1e6), "phase end must strictly increase");
+        need(phase.flow.size() == s.reaches.size() && phase.source.size() == s.nodes.size()
+             && phase.stated.size() == s.nodes.size(), "phase vectors do not match topology");
+        for (double q : phase.flow) {
+            need(valid(q, -1e5, 1e5), "phase flow must be finite");
+        }
+        const Layout layout(s, phase);
+        const bool two_way = reversed;
         for (Index i = 0; i < s.nodes.size(); ++i) {
             const auto& node = s.nodes[i];
+            const auto boundary = layout.boundary(i);
+            const auto c = phase.source[i];
+            need(valid(c, 0, 1e5), "invalid source concentration at " + node.id);
+            if (!two_way) {
+                // One-way networks keep the original contract: only a declared
+                // inlet may supply.  The text reader additionally requires an
+                // explicit record for every inlet of a one-way scenario.
+                need(node.role == Role::inlet || (phase.stated[i] == 0 && c == 0),
+                     "source concentration is only allowed at a supplying end: " + node.id);
+            } else if (boundary == Boundary::inlet) {
+                // A zero-flow end creates no mass and may omit its supply;
+                // every flowing feeding end names its concentration, including
+                // a former outlet that now runs clean water back.
+                need(phase.stated[i] == 1 || !inlets_flow(s, layout, i),
+                     "inlet " + node.id + " requires an explicit supply concentration");
+            } else {
+                need(phase.stated[i] == 0 || c == 0,
+                     "only a supplying end may declare a concentration at " + node.id);
+            }
             if (node.role == Role::junction) {
-                const auto in = water_at(phase, node.incoming);
-                const auto out = water_at(phase, node.outgoing);
+                // Junction totals split by the stage direction, so a
+                // reversed branch is accounted on the side it physically uses.
+                double in = 0;
+                double out = 0;
+                for (Index r = 0; r < s.reaches.size(); ++r) {
+                    const double q = layout.reach(r).discharge;
+                    const auto [upstream, downstream] = ends(s, layout, r);
+                    if (downstream == i) {
+                        in += q;
+                    }
+                    if (upstream == i) {
+                        out += q;
+                    }
+                }
                 need(std::abs(in - out) <= 5e-13 * std::max(in, out),
                      "unbalanced water at junction " + node.id);
             }
-            const auto c = phase.source[i];
-            need(valid(c, 0, 1e5) && (node.role == Role::inlet || c == 0),
-                 "invalid source concentration at " + node.id);
         }
         previous = phase.end;
     }
+    s.bidirectional = reversed;
     const double observation_points = std::ceil(previous / s.sample_period)
         + static_cast<double>(s.phases.size()) + 1;
     need(observation_points <= 2000000, "too many observation times");
@@ -153,6 +203,61 @@ double local_value(const Reach& e, const Initial& entry, Index i, bool periodic)
 
 } // namespace
 
+Layout::Layout(const Scenario& scenario, const Phase& phase)
+    : reaches_(scenario.reaches.size()), nodes_(scenario.nodes.size()),
+      source_(scenario.nodes.size()) {
+    if (phase.flow.size() != scenario.reaches.size() || phase.source.size() != scenario.nodes.size()) {
+        throw ConfigError("phase does not describe this hydraulic network");
+    }
+    std::vector<Index> delivered(scenario.nodes.size(), 0);
+    std::vector<Index> drawn(scenario.nodes.size(), 0);
+    for (Index r = 0; r < scenario.reaches.size(); ++r) {
+        const auto& edge = scenario.reaches[r];
+        const double q = phase.flow[r];
+        if (!std::isfinite(q) || std::abs(q) > 1e5) {
+            throw ConfigError("reach flow is outside the supported range");
+        }
+        // The sign selects the physical direction; the magnitude is the
+        // discharge in m3/s.
+        const bool forward = q >= 0;
+        reaches_[r] = {std::abs(q), forward};
+        const Index upstream = forward ? edge.from : edge.to;
+        const Index downstream = forward ? edge.to : edge.from;
+        if (q != 0) {
+            ++delivered[downstream];
+            ++drawn[upstream];
+        }
+    }
+    for (Index i = 0; i < scenario.nodes.size(); ++i) {
+        const auto& node = scenario.nodes[i];
+        const bool leaves = delivered[i] == 0 && drawn[i] > 0;
+        const bool arrives = drawn[i] == 0 && delivered[i] > 0;
+        if (node.role == Role::inlet) {
+            if (arrives) {
+                // The former supply end now receives the returning water.  Its
+                // earlier supply and this receipt stay in separate columns.
+                nodes_[i] = Boundary::outlet;
+            } else {
+                nodes_[i] = Boundary::inlet;
+                source_[i] = phase.source[i];
+            }
+        } else if (node.role == Role::outlet) {
+            if (leaves) {
+                // The former receiving end is now the inlet that sends clean
+                // water back; the earlier received credit is not erased.
+                nodes_[i] = Boundary::inlet;
+                source_[i] = phase.source[i];
+            } else {
+                nodes_[i] = Boundary::outlet;
+            }
+        } else {
+            // A junction always mixes; the stage water balance below rejects a
+            // junction that would otherwise act as an external end.
+            nodes_[i] = Boundary::junction;
+        }
+    }
+}
+
 const char* role_name(Role r) {
     switch (r) {
         case Role::inlet: return "inlet";
@@ -171,6 +276,10 @@ void seal_network(Scenario& scenario) {
 
 std::vector<double> initial_field(const Scenario& scenario) {
     std::vector<double> field(scenario.cells, 0);
+    // Positions stay fixed to the physical grid.  A patch and cosine are laid
+    // out along the declared from-to axis and never slide when a later stage
+    // runs the other way.  A reversing stage simply carries whatever sits in
+    // the cells at the moment of the switch.
     for (const auto& init : scenario.initial) {
         const auto& reach = scenario.reaches[init.reach];
         for (Index i = 0; i < reach.cells; ++i) {

@@ -42,6 +42,38 @@ void write_nodes(std::ostream& stream, const Scenario& scenario, const Result& r
     }
 }
 
+// Stage-by-stage orientation of each reach and the boundary role that each
+// end carried.  The block is written only for scenarios that reverse water, so
+// one-way reports keep their original records.
+void write_orientation(std::ostream& stream, const Scenario& scenario, const Result& result) {
+    if (!result.bidirectional) {
+        return;
+    }
+    stream << "REVERSALS,reach,start,end,flow,direction,from_role,to_role\n";
+    double start = 0;
+    for (Index p = 0; p < scenario.phases.size(); ++p) {
+        const auto& phase = scenario.phases[p];
+        const Layout layout(scenario, phase);
+        for (Index r = 0; r < scenario.reaches.size(); ++r) {
+            const auto& reach = scenario.reaches[r];
+            // The flow column carries the signed value, so its sign always
+            // agrees with the direction word.
+            const double flow = layout.forward(r) ? layout.reach(r).discharge
+                : -layout.reach(r).discharge;
+            stream << "reversal," << reach.id << ',' << start << ',' << phase.end << ','
+                << flow << ','
+                << (layout.forward(r) ? "forward" : "reverse") << ','
+                << (layout.boundary(reach.from) == Boundary::inlet ? "inlet"
+                    : layout.boundary(reach.from) == Boundary::outlet ? "outlet" : "junction")
+                << ','
+                << (layout.boundary(reach.to) == Boundary::inlet ? "inlet"
+                    : layout.boundary(reach.to) == Boundary::outlet ? "outlet" : "junction")
+                << '\n';
+        }
+        start = phase.end;
+    }
+}
+
 void write_receipts(std::ostream& stream, const Scenario& scenario, const Result& result) {
     stream << "RECEIPTS,node,start,end,supplied,received\n";
     double start = 0;
@@ -91,6 +123,7 @@ void write_report(std::ostream& output, const Scenario& scenario, const Result& 
     }
     write_nodes(output, scenario, result);
     write_receipts(output, scenario, result);
+    write_orientation(output, scenario, result);
     write_reaches(output, scenario, result);
     write_sites(output, scenario, result);
     output << "SAMPLES,site,time,concentration\n";
